@@ -438,6 +438,12 @@ async function start() {
     }
 }
 
+module.exports = app;
+
+if (require.main === module) {
+    start();
+}
+
 async function shutdown() {
     console.log('Shutting down server...');
     await pool.end().catch(console.error);
@@ -446,4 +452,3 @@ async function shutdown() {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
-start();
