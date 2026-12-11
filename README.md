@@ -1,6 +1,6 @@
 # Web-Based User Identification System
 
-A secure and responsive web-based identity management portal developed using **Node.js, Express.js, HTML, CSS, JavaScript, and Microsoft SQL Server**.
+A secure and responsive web-based identity management portal developed using **Node.js, Express.js, HTML, CSS, JavaScript, and TiDB Cloud**.
 
 The system allows users to create accounts, securely authenticate themselves, and access a personalized profile dashboard. Each registered user is assigned a unique UUID (Universally Unique Identifier), providing a distinct identity within the application.
 
@@ -10,7 +10,7 @@ The system allows users to create accounts, securely authenticate themselves, an
 - **Secure Authentication:** Sign in using registered email credentials and password.
 - **Unique User Identification:** Automatically generate a unique UUID for every registered user.
 - **Password Security:** Protect user passwords using bcrypt hashing.
-- **Session Management:** Maintain authenticated sessions using SQL Server-backed session storage.
+- **Session Management:** Maintain authenticated sessions with Express sessions.
 - **CSRF Protection:** Validate CSRF tokens to protect sensitive account-related requests.
 - **Rate Limiting:** Prevent excessive registration and login attempts.
 - **Private User Dashboard:** Allow authenticated users to view their personal profile and unique identification details.
@@ -22,8 +22,8 @@ The system allows users to create accounts, securely authenticate themselves, an
 |---|---|
 | Backend | Node.js, Express.js |
 | Frontend | HTML5, CSS3, JavaScript |
-| Database | Microsoft SQL Server |
-| Database Driver | mssql / msnodesqlv8 |
+| Database | TiDB Cloud |
+| Database Driver | mysql2 |
 | Authentication | Express Sessions |
 | Password Security | bcrypt |
 | Unique Identification | UUID |
@@ -34,9 +34,7 @@ The system allows users to create accounts, securely authenticate themselves, an
 Before running the application, ensure that the following software is installed:
 
 - Node.js (Version 20 or later)
-- Microsoft SQL Server
-- SQL Server Management Studio (SSMS)
-- Microsoft ODBC Driver 18 for SQL Server
+- A TiDB Cloud cluster with a database user
 - npm (Node Package Manager)
 
 ## Installation & Setup
@@ -45,10 +43,9 @@ Follow these steps to configure and run the project locally.
 
 ### Step 1: Configure the Database
 
-1. Open Microsoft SQL Server Management Studio (SSMS).
-2. Connect to your SQL Server instance.
-3. Open the `database/schema.sql` file.
-4. Execute the SQL script to create the database and required tables.
+1. In TiDB Cloud, create or open a cluster and obtain its host, port, username, and password from the connection details.
+2. Connect to the cluster with the TiDB Cloud SQL Editor or a MySQL-compatible client.
+3. Execute the complete `database/schema.sql` script. It creates the `useridentification` database and `users` table.
 
 ### Step 2: Configure Environment Variables
 
@@ -59,16 +56,16 @@ Follow these steps to configure and run the project locally.
 Example configuration:
 
 ```env
-DB_SERVER=localhost
-DB_INSTANCE=SQLEXPRESS
-DB_NAME=user_identification
-DB_ENCRYPT=false
-DB_TRUST_SERVER_CERTIFICATE=true
+DB_HOST=your-tidb-cloud-host
+DB_PORT=4000
+DB_NAME=useridentification
+DB_USER=your-tidb-cloud-username
+DB_PASSWORD=your-tidb-cloud-password
 
 SESSION_SECRET=your_long_random_secret_key_here
 ```
 
-**Note:** The application uses Windows Authentication for SQL Server connectivity. Keep your `.env` file private and never upload it to a public repository.
+The app connects over TLS and verifies the server certificate. If TiDB Cloud provides a CA certificate for your connection, set `DB_SSL_CA` to its local path. Keep `.env` private and never upload it to a public repository.
 
 ### Step 3: Install Dependencies
 
@@ -100,21 +97,23 @@ Once the server starts successfully, open your web browser and navigate to:
 
 You can now register a new account, sign in, and access your private user dashboard.
 
-## SQL Server Configuration
+## TiDB Cloud Configuration
 
-The application uses environment variables to configure the SQL Server connection.
+Use the connection details shown for your TiDB Cloud cluster:
 
 | Environment Variable | Example Value |
 |---|---|
-| `DB_SERVER` | `localhost` |
-| `DB_INSTANCE` | `SQLEXPRESS` |
-| `DB_NAME` | `user_identification` |
-| `DB_ENCRYPT` | `false` |
-| `DB_TRUST_SERVER_CERTIFICATE` | `true` |
+| `DB_HOST` | TiDB Cloud endpoint |
+| `DB_PORT` | `4000` |
+| `DB_NAME` | `useridentification` |
+| `DB_USER` | TiDB Cloud username |
+| `DB_PASSWORD` | TiDB Cloud password |
+| `DB_SSL_CA` | Optional path to the cluster CA certificate |
 | `SESSION_SECRET` | Private random string (32+ characters) |
 
 **Additional Information:**
-- The application automatically creates its `sessions` table when the SQL Server session store initializes.
+- The SQL schema is in `database/schema.sql`; it uses MySQL-compatible syntax and can be run in TiDB Cloud SQL Editor.
+- Express uses its default in-memory session store. Sessions are cleared when the server restarts; use a persistent session store for production deployments.
 - Database connection settings are managed through the `.env` file.
 - For production deployment, configure HTTPS and set `NODE_ENV=production`.
 - Never expose passwords, session secrets, or other sensitive configuration details.
@@ -144,7 +143,7 @@ Web-Based-User-Identification-System/
 2. **Validation:** The server validates the submitted information.
 3. **Password Hashing:** The password is securely hashed using bcrypt.
 4. **Unique ID Generation:** A UUID is generated and assigned to the new account.
-5. **Database Storage:** User information is stored in Microsoft SQL Server.
+5. **Database Storage:** User information is stored in TiDB Cloud.
 6. **Authentication:** Registered users can sign in using their credentials.
 7. **Session Creation:** A secure server-side session is established after successful authentication.
 8. **Dashboard Access:** Authenticated users can view their private profile and unique user ID.
@@ -180,5 +179,5 @@ The primary objective of this project is to develop a secure and reliable web-ba
 **Project Name:** Web-Based User Identification System  
 **Backend:** Node.js & Express.js  
 **Frontend:** HTML, CSS & JavaScript  
-**Database:** Microsoft SQL Server  
+**Database:** TiDB Cloud
 **Project Type:** Full-Stack Web Application

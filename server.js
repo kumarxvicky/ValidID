@@ -1,17 +1,18 @@
 require('dotenv').config();
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const express = require('express');
 const session = require('express-session');
-const sql = require('mssql/msnodesqlv8');
+const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
 
 // 1. Environment
-const requiredEnvironment = ['DB_SERVER', 'DB_NAME', 'SESSION_SECRET'];
+const requiredEnvironment = ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'SESSION_SECRET'];
 const missingEnvironment = requiredEnvironment.filter(name => !process.env[name]);
 
 if (missingEnvironment.length) {
@@ -28,22 +29,31 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-// 2. SQL Server (Windows Authentication)
+// 2. TiDB Cloud / MySQL-compatible connection
+const dbPort = Number(process.env.DB_PORT || 4000);
+if (!Number.isInteger(dbPort) || dbPort < 1 || dbPort > 65535) {
+    console.error('DB_PORT must be a valid TCP port.');
+    process.exit(1);
+}
+
 const dbConfig = {
-    server: process.env.DB_SERVER,
+    host: process.env.DB_HOST,
+    port: dbPort,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    driver: 'ODBC Driver 18 for SQL Server',
-    options: {
-        trustedConnection: true,
-        ...(process.env.DB_INSTANCE ? { instanceName: process.env.DB_INSTANCE } : {}),
-        encrypt: process.env.DB_ENCRYPT === 'true',
-        trustServerCertificate: process.env.DB_TRUST_SERVER_CERTIFICATE === 'true'
+    ssl: {
+        rejectUnauthorized: true,
+        ...(process.env.DB_SSL_CA
+            ? { ca: fs.readFileSync(path.resolve(process.env.DB_SSL_CA), 'utf8') }
+            : {})
     },
-    pool: { max: 10, min: 0, idleTimeoutMillis: 30000 }
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0
 };
 
-const pool = new sql.ConnectionPool(dbConfig);
-const poolConnect = pool.connect();
+const pool = mysql.createPool(dbConfig);
 
 // 3. Middleware
 if (isProduction) app.set('trust proxy', 1);
@@ -127,16 +137,12 @@ async function requireAdmin(req, res, next) {
             return res.status(401).json({ error: 'Please sign in.' });
         }
 
-        await poolConnect;
-        const result = await pool.request()
-            .input('id', sql.BigInt, req.session.userId)
-            .query(`
-                SELECT role, is_active
-                FROM dbo.users
-                WHERE id = @id
-            `);
+        const [users] = await pool.execute(
+            'SELECT role, is_active FROM users WHERE id = ? LIMIT 1',
+            [req.session.userId]
+        );
 
-        const user = result.recordset[0];
+        const user = users[0];
         if (!user || !user.is_active) {
             return res.status(403).json({ error: 'Account is inactive.' });
         }
@@ -176,40 +182,29 @@ app.post('/api/register', authLimiter, requireCsrf, async (req, res, next) => {
             return res.status(400).json({ error: 'Password must be between 10 and 72 characters.' });
         }
 
-        await poolConnect;
+        const [existing] = await pool.execute(
+            'SELECT id FROM users WHERE email = ? LIMIT 1',
+            [email]
+        );
 
-        const existing = await pool.request()
-            .input('email', sql.NVarChar(254), email)
-            .query('SELECT TOP 1 id FROM dbo.users WHERE email = @email');
-
-        if (existing.recordset.length) {
+        if (existing.length) {
             return res.status(409).json({ error: 'This email is already registered.' });
         }
 
         const passwordHash = await bcrypt.hash(password, 12);
         const publicId = crypto.randomUUID();
 
-        const result = await pool.request()
-            .input('public_id', sql.Char(36), publicId)
-            .input('full_name', sql.NVarChar(100), name)
-            .input('email', sql.NVarChar(254), email)
-            .input('password_hash', sql.NVarChar(255), passwordHash)
-            .query(`
-                INSERT INTO dbo.users
-                    (public_id, full_name, email, password_hash)
-                OUTPUT
-                    INSERTED.id,
-                    INSERTED.public_id,
-                    INSERTED.full_name,
-                    INSERTED.email,
-                    INSERTED.role,
-                    INSERTED.is_active,
-                    INSERTED.created_at
-                VALUES
-                    (@public_id, @full_name, @email, @password_hash)
-            `);
-
-        const user = result.recordset[0];
+        await pool.execute(
+            `INSERT INTO users (public_id, full_name, email, password_hash)
+             VALUES (?, ?, ?, ?)`,
+            [publicId, name, email, passwordHash]
+        );
+        const [users] = await pool.execute(
+            `SELECT id, public_id, full_name, email, role, is_active, created_at
+             FROM users WHERE public_id = ? LIMIT 1`,
+            [publicId]
+        );
+        const user = users[0];
         await rotateSession(req, user.id);
 
         res.status(201).json({
@@ -217,7 +212,7 @@ app.post('/api/register', authLimiter, requireCsrf, async (req, res, next) => {
             csrfToken: req.session.csrfToken
         });
     } catch (error) {
-        if (error.number === 2627 || error.number === 2601) {
+        if (error.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ error: 'This email is already registered.' });
         }
         next(error);
@@ -236,18 +231,16 @@ app.post('/api/login', authLimiter, requireCsrf, async (req, res, next) => {
             return res.status(400).json({ error: 'Enter your email and password.' });
         }
 
-        await poolConnect;
-        const result = await pool.request()
-            .input('email', sql.NVarChar(254), email)
-            .query(`
-                SELECT TOP 1
+        const [users] = await pool.execute(`
+                SELECT
                     id, public_id, full_name, email, password_hash,
                     role, is_active, created_at
-                FROM dbo.users
-                WHERE email = @email
-            `);
+                FROM users
+                WHERE email = ?
+                LIMIT 1
+            `, [email]);
 
-        const user = result.recordset[0];
+        const user = users[0];
 
         if (!user) {
             return res.status(401).json({ error: 'The email or password is incorrect.' });
@@ -275,17 +268,15 @@ app.get('/api/me', async (req, res, next) => {
             return res.status(401).json({ error: 'Please sign in to continue.' });
         }
 
-        await poolConnect;
-        const result = await pool.request()
-            .input('id', sql.BigInt, req.session.userId)
-            .query(`
-                SELECT TOP 1
+        const [users] = await pool.execute(`
+                SELECT
                     public_id, full_name, email, role, is_active, created_at
-                FROM dbo.users
-                WHERE id = @id
-            `);
+                FROM users
+                WHERE id = ?
+                LIMIT 1
+            `, [req.session.userId]);
 
-        const user = result.recordset[0];
+        const user = users[0];
         if (!user || !user.is_active) {
             return req.session.destroy(() => {
                 res.clearCookie('identify.sid');
@@ -302,13 +293,12 @@ app.get('/api/me', async (req, res, next) => {
 // 9. Admin: list users (password hashes are never selected)
 app.get('/api/admin/users', requireAdmin, async (req, res, next) => {
     try {
-        await poolConnect;
-        const result = await pool.request().query(`
+        const [users] = await pool.execute(`
             SELECT public_id, full_name, email, role, is_active, created_at
-            FROM dbo.users
+            FROM users
             ORDER BY created_at DESC
         `);
-        res.json({ users: result.recordset.map(safeUser) });
+        res.json({ users: users.map(safeUser) });
     } catch (error) {
         next(error);
     }
@@ -324,34 +314,34 @@ app.patch('/api/admin/users/:id/role', requireCsrf, requireAdmin, async (req, re
             return res.status(400).json({ error: 'Invalid role.' });
         }
 
-        await poolConnect;
-        const target = await pool.request()
-            .input('publicId', sql.Char(36), publicId)
-            .query('SELECT id, role FROM dbo.users WHERE public_id = @publicId');
+        const [targets] = await pool.execute(
+            'SELECT id, role FROM users WHERE public_id = ? LIMIT 1',
+            [publicId]
+        );
 
-        if (!target.recordset.length) {
+        if (!targets.length) {
             return res.status(404).json({ error: 'User not found.' });
         }
 
-        if (String(target.recordset[0].id) === String(req.session.userId) && role !== 'admin') {
+        if (String(targets[0].id) === String(req.session.userId) && role !== 'admin') {
             return res.status(400).json({ error: 'You cannot remove your own administrator role.' });
         }
 
-        if (target.recordset[0].role === 'admin' && role !== 'admin') {
-            const count = await pool.request().query(`
+        if (targets[0].role === 'admin' && role !== 'admin') {
+            const [counts] = await pool.execute(`
                 SELECT COUNT(*) AS adminCount
-                FROM dbo.users
+                FROM users
                 WHERE role = 'admin' AND is_active = 1
             `);
-            if (count.recordset[0].adminCount <= 1) {
+            if (Number(counts[0].adminCount) <= 1) {
                 return res.status(400).json({ error: 'You cannot demote the last active administrator.' });
             }
         }
 
-        await pool.request()
-            .input('publicId', sql.Char(36), publicId)
-            .input('role', sql.NVarChar(20), role)
-            .query('UPDATE dbo.users SET role = @role WHERE public_id = @publicId');
+        await pool.execute(
+            'UPDATE users SET role = ? WHERE public_id = ?',
+            [role, publicId]
+        );
 
         res.json({ message: 'User role updated successfully.' });
     } catch (error) {
@@ -369,35 +359,35 @@ app.patch('/api/admin/users/:id/status', requireCsrf, requireAdmin, async (req, 
             return res.status(400).json({ error: 'Invalid account status.' });
         }
 
-        await poolConnect;
-        const target = await pool.request()
-            .input('publicId', sql.Char(36), publicId)
-            .query('SELECT id, role, is_active FROM dbo.users WHERE public_id = @publicId');
+        const [targets] = await pool.execute(
+            'SELECT id, role, is_active FROM users WHERE public_id = ? LIMIT 1',
+            [publicId]
+        );
 
-        if (!target.recordset.length) {
+        if (!targets.length) {
             return res.status(404).json({ error: 'User not found.' });
         }
 
-        const targetUser = target.recordset[0];
+        const targetUser = targets[0];
         if (String(targetUser.id) === String(req.session.userId) && !isActive) {
             return res.status(400).json({ error: 'You cannot disable your own account.' });
         }
 
         if (targetUser.role === 'admin' && targetUser.is_active && !isActive) {
-            const count = await pool.request().query(`
+            const [counts] = await pool.execute(`
                 SELECT COUNT(*) AS adminCount
-                FROM dbo.users
+                FROM users
                 WHERE role = 'admin' AND is_active = 1
             `);
-            if (count.recordset[0].adminCount <= 1) {
+            if (Number(counts[0].adminCount) <= 1) {
                 return res.status(400).json({ error: 'You cannot disable the last active administrator.' });
             }
         }
 
-        await pool.request()
-            .input('publicId', sql.Char(36), publicId)
-            .input('isActive', sql.Bit, isActive)
-            .query('UPDATE dbo.users SET is_active = @isActive WHERE public_id = @publicId');
+        await pool.execute(
+            'UPDATE users SET is_active = ? WHERE public_id = ?',
+            [isActive, publicId]
+        );
 
         res.json({ message: 'Account status updated successfully.' });
     } catch (error) {
@@ -435,23 +425,22 @@ app.use((error, req, res, next) => {
 // 15. Start
 async function start() {
     try {
-        console.log('Connecting to SQL Server...');
-        await poolConnect;
-        await pool.request().query('SELECT 1');
-        console.log('SQL Server connected successfully!');
+        console.log('Connecting to TiDB...');
+        await pool.query('SELECT 1');
+        console.log('TiDB connected successfully!');
         app.listen(PORT, () => {
             console.log(`Identity Portal running at http://localhost:${PORT}`);
         });
     } catch (error) {
-        console.error('SQL Server connection failed:', error);
-        await pool.close().catch(() => {});
+        console.error('TiDB connection failed:', error);
+        await pool.end().catch(() => {});
         process.exit(1);
     }
 }
 
 async function shutdown() {
     console.log('Shutting down server...');
-    await pool.close().catch(console.error);
+    await pool.end().catch(console.error);
     process.exit(0);
 }
 

@@ -2,7 +2,7 @@
   "name": "web-based-user-identification-system",
   "version": "1.0.0",
   "private": true,
-  "description": "A web based user identification and account portal built with Node.js, HTML, and MySQL.",
+  "description": "A web based user identification and account portal built with Node.js and TiDB.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -18,7 +18,6 @@
     "express-rate-limit": "^8.7.4",
     "express-session": "^1.19.0",
     "helmet": "^8.3.0",
-    "msnodesqlv8": "^6.2.2",
-    "mssql": "^12.7.14"
+    "mysql2": "^3.14.1"
   }
 }
